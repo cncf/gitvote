@@ -5,59 +5,65 @@ on:
     tags:
       - "v*"
 
-permissions: read-all
+permissions: {}
 
 jobs:
   build-and-publish-images:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
+      contents: read
       packages: write
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Extract tag name
-        id: extract_tag_name
-        run: echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
       - name: Build and push gitvote-dbmigrator image
         run: |
           docker build \
             -f database/migrations/Dockerfile \
-            -t ghcr.io/${{ github.repository }}/dbmigrator:${{steps.extract_tag_name.outputs.tag}} \
-            -t ghcr.io/${{ github.repository }}/dbmigrator:latest \
-          .
-          docker push --all-tags ghcr.io/${{ github.repository }}/dbmigrator
+            -t "ghcr.io/${GITHUB_REPOSITORY}/dbmigrator:${GITHUB_REF_NAME}" \
+            -t "ghcr.io/${GITHUB_REPOSITORY}/dbmigrator:latest" \
+            .
+          docker push --all-tags "ghcr.io/${GITHUB_REPOSITORY}/dbmigrator"
       - name: Build and push gitvote image
         run: |
           docker build \
-            -t ghcr.io/${{ github.repository }}/server:${{steps.extract_tag_name.outputs.tag}} \
-            -t ghcr.io/${{ github.repository }}/server:latest \
-          .
-          docker push --all-tags ghcr.io/${{ github.repository }}/server
+            -t "ghcr.io/${GITHUB_REPOSITORY}/server:${GITHUB_REF_NAME}" \
+            -t "ghcr.io/${GITHUB_REPOSITORY}/server:latest" \
+            .
+          docker push --all-tags "ghcr.io/${GITHUB_REPOSITORY}/server"
 
   package-and-publish-helm-chart:
     needs:
       - build-and-publish-images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
-    runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
+          # Required by `./cr index --push` below to push to the gh-pages branch
+          persist-credentials: true
       - name: Configure Git
         run: |
           git config user.name "$GITHUB_ACTOR"
           git config user.email "$GITHUB_ACTOR@users.noreply.github.com"
       - name: Install Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - name: Run chart-releaser
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # From: https://github.com/metallb/metallb/blob/293f43c1f78ab1b5fa8879a76746b094bd9dd3ca/.github/workflows/publish.yaml#L134-L163
           # Ref: https://github.com/helm/chart-releaser-action/issues/60
@@ -67,17 +73,17 @@ jobs:
           repo=$(basename "$GITHUB_REPOSITORY")
           owner=$(dirname "$GITHUB_REPOSITORY")
           tag="${GITHUB_REF_NAME:1}"
-          exists=$(curl -s -H "Accept: application/vnd.github.v3+json" https://github.com/$GITHUB_REPOSITORY/releases/tag/$repo-chart-$tag -w %{http_code} -o /dev/null)
+          exists=$(curl -s -H "Accept: application/vnd.github.v3+json" "https://github.com/$GITHUB_REPOSITORY/releases/tag/$repo-chart-$tag" -w '%{http_code}' -o /dev/null)
           if [[ $exists != "200" ]]; then
             echo "Creating release..."
             # package chart
-            ./cr package charts/$repo
+            ./cr package "charts/$repo"
             # upload chart to github releases
             ./cr upload \
                 --owner "$owner" \
                 --git-repo "$repo" \
                 --release-name-template "{{ .Name }}-chart-{{ .Version }}" \
-                --token "${{ secrets.GITHUB_TOKEN }}"
+                --token "$GITHUB_TOKEN"
             # Update index and push to github pages
             ./cr index \
                 --owner "$owner" \
